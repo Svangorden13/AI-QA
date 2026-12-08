@@ -10,6 +10,17 @@
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/src/main_llm.py",
+            "args": [
+                "--target-provider",
+                "hypervisor",
+                "--base-url",
+                "http://127.0.0.1:8080",
+                "--host-header",
+                "kube-coder.local",
+                "--basic-auth",
+                "admin",
+                "admin"
+            ],
             "console": "integratedTerminal"
         }
     ]

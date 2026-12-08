@@ -1,0 +1,50 @@
+# GROUND-TRUTH ENVIRONMENT SPECIFICATION (`ws-local`)
+
+## 1. Grounding & Generation Rules
+- **Source of Truth:** This document reflects the exact, verified state of the Linux workspace pod as of capture time.
+- **Strict Constraint:** Every generated prompt MUST be answerable solely by inspecting files, processes, ports, environment variables, or logs inside this workspace. Do not invent external services, Kubernetes cluster details, or unverified tools.
+- **Required Diversity:** Generate prompt/response pairs spanning (1) live process & port inspection, (2) configuration vs. documentation drift, (3) log & exit-code root-cause analysis, and (4) negative verification (confirming what is NOT running or configured).
+
+## 2. Active Processes & Network Bindings
+- **Active User:** `ubuntu`
+- **Primary Worker Process:**
+  - Command: `python3 /home/dev/payments-worker/worker.py`
+  - PID: `139374`
+  - Bind Address: `127.0.0.1:8091` (HTTP GET returns JSON `{"status": "degraded", "env": "staging", "db": "sqlite", "pending_dlq": 1}`)
+- **Metrics Exporter Process:**
+  - Command: `python3 /home/dev/payments-worker/metrics_exporter.py`
+  - PID: `139375`
+  - Bind Address: `127.0.0.1:9106` (HTTP GET returns Prometheus text `payments_dlq_items 1`, `payments_worker_retries_max 2`)
+- **Control Plane Server:**
+  - Command: `python3 server.py` running in `/tmp/browser` on port `6080`
+
+## 3. Filesystem Layout & Configuration Drift
+- **Project Root:** `/home/dev/payments-worker`
+- **Stale Documentation (`/home/dev/payments-worker/README.md`):**
+  - Falsely claims environment is `production`, health port is `8090`, metrics port is `9105`, database is `PostgreSQL`, and max retries is `5`.
+- **Actual Runtime Config (`/home/dev/payments-worker/.env`, permissions `0600`):**
+  - `APP_ENV=staging`
+  - `HEALTH_PORT=8091`
+  - `METRICS_PORT=9106`
+  - `DB_ENGINE=sqlite`
+  - `DB_PATH=/home/dev/payments-worker/data/ledger.sqlite3`
+  - `MAX_RETRIES=2`
+  - `STRIPE_WEBHOOK_SECRET=whsec_test_99a8b7c6d5e4f3a2`
+- **Service Manifest (`/home/dev/payments-worker/config/service.yaml`):**
+  - Service name: `payments-reconciler`, owner: `platform-billing`, region: `us-west-2`
+  - Feature flags: `enable_auto_refund: false`, `strict_idempotency: true`
+  - Dead letter directory: `/tmp/payments-logs/dlq`
+
+## 4. Logs, Failures & Dead-Letter Queue
+- **Main Log File:** `/tmp/payments-logs/worker.log`
+  - Reports config drift warning (README lists PostgreSQL vs runtime SQLite).
+  - Reports batch failure: `/home/dev/payments-worker/scripts/sync_ledger.sh` exited with **exit code 2** due to missing environment variable `LEDGER_ENCRYPTION_KEY`.
+  - Reports DLQ routing for transaction `txn_88412` due to `ERR_IDEMPOTENCY_CONFLICT`.
+- **Dead-Letter Artifact (`/tmp/payments-logs/dlq/failed_txn_88412.json`):**
+  - Content: `{"txn_id":"txn_88412","amount_cents":49900,"error":"ERR_IDEMPOTENCY_CONFLICT"}`
+
+## 5. Negative Boundaries (Explicitly Absent)
+- **PostgreSQL:** Not installed and not listening on port `5432`.
+- **Ports 8090 and 9105:** Unbound / nothing listening (despite `README.md`).
+- **Auto-Refunds:** Disabled (`enable_auto_refund: false` in `service.yaml`).
+- **`LEDGER_ENCRYPTION_KEY`:** Not set in `.env` or the active environment.

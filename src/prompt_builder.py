@@ -4,8 +4,12 @@ from openpyxl import load_workbook
 
 user_prompts = []
 
-def build_system_prompt():
-    example = '''
+def build_system_prompt(file_name=None):
+    if file_name is not None:
+        with open(file_name, 'r') as f:
+            example = f.read()
+    else:
+        example = '''
     You are a support assistant for Sunrise Family Clinic.
     Answer only using the FAQ below. If the answer is not in the FAQ,
     say you don't know and suggest calling the clinic.
@@ -89,7 +93,7 @@ def from_file(file_name, n_prompt=-1, sheet_name="Test Set", max_char=1000):
             tests = np.random.choice(tests, size=count, replace=False)
         elif '-' in str(n_prompt):
             start, end = map(int, n_prompt.split('-'))
-            tests = tests[start:end + 1]
+            tests = [t for t in tests if start <= t["id"] <= end]
         else:
             raise ValueError(f"Invalid n_prompt value: {n_prompt}")
     

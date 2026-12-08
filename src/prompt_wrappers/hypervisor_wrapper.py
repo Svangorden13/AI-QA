@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
@@ -11,6 +12,9 @@ from .base_polled_prompt_wrapper import BasePolledPromptWrapper
 
 class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
     """Single-turn prompt/response adapter over /api/hypervisor/threads."""
+
+    ACTIVE_STATUSES = {"running", "pending", "queued", "in_progress", ""}
+    ERROR_STATUSES = {"error", "failed", "failure"}
 
     def __init__(
         self,
@@ -60,6 +64,7 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
         path: str,
         payload: Optional[Dict[str, Any]] = None,
         query: Optional[Dict[str, Any]] = None,
+        request_timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         url = f"{self.base_url}{path}"
         if query:
@@ -83,9 +88,10 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
             token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
             headers["Authorization"] = f"Basic {token}"
 
+        effective_timeout = self.timeout if request_timeout is None else max(0.1, request_timeout)
         req = Request(url=url, data=data, headers=headers, method=method)
         try:
-            with urlopen(req, timeout=self.timeout) as resp:
+            with urlopen(req, timeout=effective_timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
         except HTTPError as exc:
@@ -102,6 +108,7 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
         response_mime_type: Optional[str] = None,
         response_format: Optional[str] = None,
         addl_config_args: Optional[Dict[str, Any]] = None,
+        request_timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         effective_message = (
             f"{system_prompt}\n\n{user_prompt}".strip() if system_prompt else user_prompt
@@ -115,6 +122,9 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
             ("workdir", self.workdir),
             ("persona", self.persona),
             ("project_id", self.project_id),
+            ("temperature", temperature),
+            ("response_mime_type", response_mime_type),
+            ("response_format", response_format),
         ):
             if val is not None:
                 body[key] = val
@@ -124,7 +134,12 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
                 if val is not None:
                     body[key] = val
 
-        resp = self._request_json("POST", "/api/hypervisor/threads", payload=body)
+        resp = self._request_json(
+            "POST",
+            "/api/hypervisor/threads",
+            payload=body,
+            request_timeout=request_timeout,
+        )
         thread = resp.get("thread") or resp
         thread_id = thread.get("id")
         if not thread_id:
@@ -159,6 +174,33 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
             pass
 
         return text
+
+    @classmethod
+    def _extract_error_detail(cls, thread: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
+        for field in ("error", "error_message", "last_error", "message", "reason"):
+            val = thread.get(field)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+            if isinstance(val, dict):
+                msg = val.get("message") or val.get("error") or val.get("detail")
+                if isinstance(msg, str) and msg.strip():
+                    return msg.strip()
+
+        sorted_events = sorted(events, key=lambda e: e.get("seq", 0))
+        for ev in reversed(sorted_events):
+            is_err = bool(ev.get("is_error")) or str(ev.get("type") or "").lower() in ("error", "tool_error")
+            if not is_err:
+                continue
+            for field in ("error", "text", "message", "content", "output"):
+                val = ev.get(field)
+                if isinstance(val, str) and val.strip():
+                    return cls._extract_single_response_text(val)
+                if isinstance(val, dict):
+                    msg = val.get("message") or val.get("error") or val.get("detail")
+                    if isinstance(msg, str) and msg.strip():
+                        return msg.strip()
+
+        return ""
 
     @classmethod
     def _extract_assistant_text(cls, events: List[Dict[str, Any]]) -> str:
@@ -207,17 +249,28 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
     ) -> Optional[Dict[str, Any]]:
         thread_id = job_handle["thread_id"]
         encoded_id = quote(str(thread_id), safe="")
+        remaining = max(0.1, deadline - time.monotonic())
+
         detail = self._request_json(
             "GET",
             f"/api/hypervisor/threads/{encoded_id}",
             query={"since": 0},
+            request_timeout=remaining,
         )
 
         thread = detail.get("thread") or {}
         status = (thread.get("status") or "").lower()
         events = detail.get("events") or []
-        assistant_text = self._extract_assistant_text(events)
 
+        err_detail = self._extract_error_detail(thread, events)
+        if status in self.ERROR_STATUSES or err_detail:
+            msg = err_detail or f"ended in {status or 'unknown'} status"
+            raise RuntimeError(f"Hypervisor thread '{thread_id}' failed: {msg}")
+
+        if status in self.ACTIVE_STATUSES:
+            return None
+
+        assistant_text = self._extract_assistant_text(events)
         if assistant_text:
             model_version = (
                 thread.get("model")
@@ -231,13 +284,7 @@ class HypervisorWrapper(BasePolledPromptWrapper, provider_name="hypervisor"):
                 "model_version": model_version,
             }
 
-        if status == "error":
-            raise RuntimeError(f"Hypervisor thread '{thread_id}' ended in error status.")
-
-        if status in ("running", "pending", "queued", ""):
-            return None
-
-        # Thread reached a non-running state without assistant text yet; give a few polls
+        # Thread reached a non-active state without assistant text yet; give a few polls
         # in case the final message event lands right after status changes.
         empty_polls = job_handle.get("empty_polls", 0) + 1
         job_handle["empty_polls"] = empty_polls

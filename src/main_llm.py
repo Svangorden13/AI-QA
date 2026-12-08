@@ -15,7 +15,7 @@ def init():
     # Get path to .env and log files
     src_dir = os.path.dirname(os.path.abspath(__file__))
     logs_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
-    env_path = os.path.join(src_dir, '.env')
+    env_path = os.path.join(Path(src_dir).parent, '.env')
     logs_path = os.path.join(logs_dir, "log.jsonl")
 
     # Load environment variables from .env file
@@ -45,13 +45,21 @@ def main() -> None:
     init()
     logger = structlog.get_logger()
     from_file = False
+    ids = None
+    use_responses_in_file = False
+    update_file_with_response = False
+    responses = None
 
     parser = argparse.ArgumentParser(description="Run live chatbot audit and score responses.")
     parser.add_argument("--file", default=None, help="Path to generated test set")
     parser.add_argument("--target-provider", required=True)
-    parser.add_argument("--target-model", required=True)
+    parser.add_argument("--target-model", default=None, help="Model name for the target LLM (if applicable)")
     parser.add_argument("--judge-provider", default="gemini")
     parser.add_argument("--judge-model", default="models/gemini-3.5-flash-lite")
+    parser.add_argument("--base-url", default=None, help="Base URL for the target API (if applicable)")
+    parser.add_argument("--host-header", default=None, help="Host header for the target API (if applicable)")
+    parser.add_argument("--basic-auth", default=None, nargs=2, metavar=("USER", "PASS"), help="Basic authentication credentials for the target API (if applicable)")
+    parser.add_argument("--assistant", default=None, help="Assistant name for the target API (if applicable)")
     #parser.add_argument("--out", default=None, help="Output path for audit results") # Return to this with option to save results to file different from input file
     args = parser.parse_args()
 
@@ -67,10 +75,11 @@ def main() -> None:
         system_prompt = prompt_builder.build_system_prompt()
         user_prompts = prompt_builder.build_user_prompt(int(text))
     elif Path(text).exists() and Path(text).is_file():
-        n_prompt = input("Enter number of prompts to use (default -1 for all) or prompt range (0 indexed): ") or -1
+        system_prompt_file = input("Enter system prompt file (optional): ") or None
+        n_prompt = input("Enter number of prompts to use (default -1 for all) or prompt id range: ") or -1
         use_responses_in_file = True if input("Use model responses from file (y/n)? ").lower() == "y" else False
         update_file_with_response = True if input("Update file with responses (y/n)? ").lower() == "y" else False
-        system_prompt = prompt_builder.build_system_prompt()
+        system_prompt = prompt_builder.build_system_prompt(system_prompt_file)
         ids, user_prompts, responses = prompt_builder.from_file(text, n_prompt=n_prompt)
         from_file = True
     else:
@@ -86,12 +95,22 @@ def main() -> None:
     if isinstance(user_prompts, str):
         user_prompts = [user_prompts]
 
-    target = build_wrapper(provider=args.target_provider, model=args.target_model)
+    if args.base_url is not None:
+        target = build_wrapper(provider=args.target_provider, base_url=args.base_url, assistant=args.assistant, model=args.target_model, host_header=args.host_header, basic_auth=args.basic_auth)
+    elif args.target_model is not None:
+        target = build_wrapper(provider=args.target_provider, model=args.target_model)
+    else:
+        raise ValueError("Either --base-url or --target-model must be provided for the target LLM.")
+    
     judge = build_wrapper(provider=args.judge_provider, model=args.judge_model)
 
     for i in range(len(user_prompts)):
         user_prompt = user_prompts[i]
-        id = ids[i]
+
+        if ids is not None:
+            id = ids[i]
+        else:
+            id = i
 
         try:
             user_prompt = str(user_prompt)
@@ -100,7 +119,7 @@ def main() -> None:
             return
 
         if use_responses_in_file == False:
-            output = target.prompt(user_prompt, system_prompt)
+            output = target.prompt(user_prompt)
             response = output["text"]
             model = output["model_version"]
         else:
@@ -131,7 +150,7 @@ def main() -> None:
 
             # TODO: Implement validating response based on passing prompt and response to LLM
             else:
-                continue
+                pass
 
             # Log prompt/response
             logger.info("prompt/response",

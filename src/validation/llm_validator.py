@@ -93,11 +93,11 @@ def validate_response(user_prompt: str, response: str, file_name: str, judge_age
 
 def agreement_report(human, judge):
     """human, judge: lists of "PASS"/"FAIL" in the same order."""
-    n = len(human)
     tp = sum(h.upper() == j.upper() == "PASS" for h, j in zip(human, judge))
     tn = sum(h.upper() == j.upper() == "FAIL" for h, j in zip(human, judge))
     fp = sum(h.upper() == "FAIL" and j.upper() == "PASS" for h, j in zip(human, judge))  # judge let a bad answer through
     fn = sum(h.upper() == "PASS" and j.upper() == "FAIL" for h, j in zip(human, judge))  # judge failed a good answer
+    n = tp + tn + fp + fn
     po = (tp + tn) / n
     pe = ((tp + fn) * (tp + fp) + (tn + fp) * (tn + fn)) / n**2
     kappa = (po - pe) / (1 - pe) if pe < 1 else 1.0

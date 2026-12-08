@@ -37,6 +37,7 @@ class BasePolledPromptWrapper(BaseTarget):
         response_mime_type: Optional[str] = None,
         response_format: Optional[str] = None,
         addl_config_args: Optional[Dict[str, Any]] = None,
+        request_timeout: Optional[float] = None,
     ) -> Any:
         """Submit the prompt/turn and return a handle, job/thread ID, or cursor for polling."""
 
@@ -64,6 +65,9 @@ class BasePolledPromptWrapper(BaseTarget):
     ) -> Dict[str, Any] | str:
         self._ensure_initialized()
 
+        deadline = time.monotonic() + self.timeout
+        remaining = max(0.1, deadline - time.monotonic())
+
         job_handle = self._send_prompt(
             user_prompt=user_prompt,
             system_prompt=system_prompt,
@@ -71,9 +75,9 @@ class BasePolledPromptWrapper(BaseTarget):
             response_mime_type=response_mime_type,
             response_format=response_format,
             addl_config_args=addl_config_args,
+            request_timeout=remaining,
         )
 
-        deadline = time.monotonic() + self.timeout
         attempts = 0
 
         while True:
@@ -82,7 +86,14 @@ class BasePolledPromptWrapper(BaseTarget):
                     f"{type(self).__name__} timed out after {self.timeout}s while polling."
                 )
 
-            result = self._poll_response(job_handle=job_handle, deadline=deadline)
+            try:
+                result = self._poll_response(job_handle=job_handle, deadline=deadline)
+            except RuntimeError as e:
+                print(f"Error occurred while polling: {e}") # Replace with logging once implemented properly
+                return {
+                    "text": "ERROR: An error occurred while polling the response.",
+                    "model_version": type(self).__name__
+                }
             if result is not None:
                 return {
                     "text": result.get("text") or "",
@@ -95,5 +106,6 @@ class BasePolledPromptWrapper(BaseTarget):
                     f"{type(self).__name__} reached max_poll_attempts ({self.max_poll_attempts})."
                 )
 
-            if self.poll_interval > 0:
-                time.sleep(self.poll_interval)
+            sleep_for = min(self.poll_interval, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
