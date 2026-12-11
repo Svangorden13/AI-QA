@@ -50,7 +50,7 @@ class PromptBuilderTests(unittest.TestCase):
             self.assertEqual(list(prompts), ["First", "Second"])
             self.assertEqual(list(responses), ["A", "B"])
 
-    def test_from_file_supports_index_ranges(self):
+    def test_from_file_supports_id_ranges(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "tests.xlsx")
             pd.DataFrame([
@@ -59,7 +59,7 @@ class PromptBuilderTests(unittest.TestCase):
                 {"ID": 3, "User prompt": "Third", "Observed Response": "C"},
             ]).to_excel(path, sheet_name="Test Set", index=False)
 
-            ids, prompts, responses = prompt_builder.from_file(path, n_prompt="0-1")
+            ids, prompts, responses = prompt_builder.from_file(path, n_prompt="1-2")
             self.assertEqual(list(ids), [1, 2])
             self.assertEqual(list(prompts), ["First", "Second"])
             self.assertEqual(list(responses), ["A", "B"])
