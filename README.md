@@ -24,3 +24,15 @@ For validating AI chatbots, features, and tools
    ```
 
    This writes `Valid Response` (`PASS`/`FAIL`) and a judge reason in `Notes`, while leaving prompt sending unchanged.
+
+### Send and grade in one local step
+
+If prompts are sent and graded on the same machine, steps 2 and 3 can be combined with the `run` workflow:
+
+```powershell
+python src/main_llm.py run --file owner_prompts.xlsx --out owner_responses.xlsx --target-provider openrouter --target-model model/name --judge-provider gemini --judge-model models/gemini-3.5-flash-lite --system-prompt client_system_prompt.txt
+```
+
+The command sends each prompt to the target provider, writes `Observed Response` to the output workbook, and immediately grades the responses with the judge provider. `--out` creates or updates `owner_responses.xlsx`; omit it to update `--file` in place. Optional `--ids`, `--overwrite`, and `--sleep` arguments have the same meaning as in the separate send workflow.
+
+For the normal owner handoff, steps 2 and 3 still require separate commands or machines: the owner runs step 2 on their machine, returns the resulting workbook, and the local grader runs step 3 (or transfers the workbook to a machine that can run the combined `run` command).

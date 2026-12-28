@@ -27,7 +27,7 @@ def init():
 
 
 def main() -> None:
-    """Compatibility CLI: dispatch to one of two separate workflows."""
+    """Compatibility CLI: dispatch to send, grade, or combined workflows."""
     init()
     logger = structlog.get_logger()
     parser = argparse.ArgumentParser(description="AI QA test set workflow")
@@ -53,9 +53,25 @@ def main() -> None:
     grade.add_argument("--ids", default=None)
     grade.add_argument("--overwrite", action="store_true")
 
+    run = sub.add_parser("run", help="Send prompts and immediately grade their responses")
+    run.add_argument("--file", required=True)
+    run.add_argument("--out", default=None)
+    run.add_argument("--target-provider", required=True)
+    run.add_argument("--target-model", default=None)
+    run.add_argument("--base-url", default=None)
+    run.add_argument("--host-header", default=None)
+    run.add_argument("--basic-auth", nargs=2, metavar=("USER", "PASS"), default=None)
+    run.add_argument("--assistant", default=None)
+    run.add_argument("--judge-provider", default="gemini")
+    run.add_argument("--judge-model", default="models/gemini-3.5-flash-lite")
+    run.add_argument("--system-prompt", default=None)
+    run.add_argument("--ids", default=None)
+    run.add_argument("--overwrite", action="store_true")
+    run.add_argument("--sleep", type=float, default=2.0)
+
     args = parser.parse_args()
 
-    if args.workflow == "send":
+    if args.workflow in ("send", "run"):
         if args.base_url:
             target = build_wrapper(provider=args.target_provider, base_url=args.base_url,
                                    assistant=args.assistant, model=args.target_model,
@@ -64,11 +80,13 @@ def main() -> None:
             target = build_wrapper(provider=args.target_provider, model=args.target_model)
         else:
             raise ValueError("Provide --target-model or --base-url")
+
+    if args.workflow == "send":
         result = send_prompts(args.file, target, ids=parse_id_ranges(args.ids),
                               overwrite=args.overwrite, output_file=args.out,
                               logger=logger)
         print(f"Sent {result['sent']} prompts; skipped {result['skipped']} existing responses")
-    else:
+    elif args.workflow == "grade":
         system_prompt = ""
         if args.system_prompt:
             with open(args.system_prompt, "r", encoding="utf-8") as f:
@@ -77,6 +95,25 @@ def main() -> None:
         result = grade_responses(args.file, judge, system_prompt=system_prompt,
                                  ids=parse_id_ranges(args.ids), overwrite=args.overwrite)
         print(f"Graded {result['graded']} responses; skipped {result['skipped']} existing grades")
+    else:
+        sent = send_prompts(args.file, target, ids=parse_id_ranges(args.ids),
+                            overwrite=args.overwrite, sleep_seconds=args.sleep,
+                            output_file=args.out, logger=logger)
+
+        system_prompt = ""
+        if args.system_prompt:
+            with open(args.system_prompt, "r", encoding="utf-8") as f:
+                system_prompt = f.read()
+        judge = build_wrapper(provider=args.judge_provider, model=args.judge_model)
+        graded_file = sent["file"]
+        graded = grade_responses(graded_file, judge, system_prompt=system_prompt,
+                                 ids=parse_id_ranges(args.ids),
+                                 overwrite=args.overwrite)
+        print(
+            f"Sent {sent['sent']} prompts; skipped {sent['skipped']} existing responses; "
+            f"graded {graded['graded']} responses; skipped {graded['skipped']} existing grades; "
+            f"wrote {graded_file}"
+        )
 
 def write_response_to_file(id, response, is_valid, file_name, sheet_name="Test Set"):
     wb = load_workbook(file_name)
